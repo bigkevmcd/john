@@ -1,4 +1,3 @@
+// Package handler adapts the handler mechanism of "github.com/mhale/smtpd" to a
+// call to the Mailet processor.
 package handler
-
-// This is a handler for "github.com/mhale/smtpd" adapting the handler mechanism
-// to a call to the Mailet processor.

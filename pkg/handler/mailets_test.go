@@ -2,7 +2,6 @@ package handler
 
 import (
 	"io"
-	"io/ioutil"
 	"net"
 	"net/mail"
 	"strings"
@@ -25,7 +24,9 @@ func TestHandler(t *testing.T) {
 	h := MakeHandler(m)
 	e := makeTestMail()
 
-	h(e.RemoteAddr, e.From, e.To, []byte(data))
+	if err := h(e.RemoteAddr, e.From, e.To, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
 
 	want := []*mailet.Mail{e}
 	// Can't compare the bodies directly.
@@ -48,7 +49,7 @@ func (s *stubMailet) Handle(m *mailet.Mail) error {
 
 func mustReadAll(t *testing.T, i io.Reader) string {
 	t.Helper()
-	b, err := ioutil.ReadAll(i)
+	b, err := io.ReadAll(i)
 	if err != nil {
 		t.Fatal(err)
 	}

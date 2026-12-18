@@ -2,9 +2,10 @@ package maildir
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"io"
 	"net/mail"
+	"slices"
 	"sort"
 
 	"github.com/emersion/go-maildir"
@@ -14,47 +15,69 @@ import (
 
 // TODO: support for identifying a path from the to email.
 
-// MaildirMailet is a handler that stores the received mails in a Maildir
-// directory.
-type MaildirMailet struct {
+// Mailet is a handler that stores the received mails in a Maildir directory.
+type Mailet struct {
 	path string
 }
 
-// New creates and returns a new MaildirMailet that writes mails to
-// the provided directory.
-func New(dir string) *MaildirMailet {
-	return &MaildirMailet{path: dir}
+// New creates and returns a new Mailet that writes mails to the provided
+// directory.
+func New(dir string) *Mailet {
+	return &Mailet{path: dir}
 }
 
-func (mm *MaildirMailet) Handle(m *mailet.Mail) error {
-	d, err := maildir.NewDelivery(mm.path)
+// Handle writes the mail to a new file in the Maildir.
+//
+// The message is assembled before the delivery is started, so a failure to
+// read the body doesn't leave a partial file behind.
+func (mm *Mailet) Handle(m *mailet.Mail) error {
+	body, err := m.BodyBytes()
 	if err != nil {
-		return fmt.Errorf("failed to create a new delivery in %q: %w", mm.path, err)
+		return fmt.Errorf("failed to read the message body: %w", err)
 	}
-	var b bytes.Buffer
 
+	var b bytes.Buffer
 	for _, k := range headerKeys(m.Message.Header) {
 		for _, mv := range m.Message.Header[k] {
 			fmt.Fprintf(&b, "%s: %s\n", k, mv)
 		}
 	}
 	fmt.Fprintln(&b) // Headers are separated from the body by a '\n'.
+	b.Write(body)
 
-	if _, err := io.Copy(&b, m.Message.Body); err != nil {
-		return fmt.Errorf("failed to write the message body to the buffer: %w", err)
+	d, err := maildir.NewDelivery(mm.path)
+	if err != nil {
+		return fmt.Errorf("failed to create a new delivery in %q: %w", mm.path, err)
 	}
 
 	if _, err := d.Write(b.Bytes()); err != nil {
-		return fmt.Errorf("failed to write the message body to the delivery: %w", err)
+		err = fmt.Errorf("failed to write the message to the delivery: %w", err)
+		if abortErr := d.Abort(); abortErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to abort the delivery: %w", abortErr))
+		}
+		return err
 	}
 	return d.Close()
 }
 
+// traceHeaders are written first, in the order they were received, because
+// their position in the message is significant.
+var traceHeaders = []string{"Return-Path", "Received"}
+
 func headerKeys(h mail.Header) []string {
 	keys := []string{}
 	for k := range h {
-		keys = append(keys, k)
+		if !slices.Contains(traceHeaders, k) {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
-	return keys
+
+	var trace []string
+	for _, k := range traceHeaders {
+		if _, ok := h[k]; ok {
+			trace = append(trace, k)
+		}
+	}
+	return append(trace, keys...)
 }

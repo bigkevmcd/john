@@ -1,6 +1,7 @@
 package httsmtp
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -38,11 +39,11 @@ func TestServeHTTPMissingHeaders(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("got StatusCode %v, want %v", resp.StatusCode, http.StatusBadRequest)
 	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
 
 	if diff := cmp.Diff("header John-Envelope-From must be provided\n", string(b)); diff != "" {
 		t.Errorf("invalid error response: diff -want +got\n%s", diff)
@@ -91,6 +92,93 @@ func TestServeHTTP(t *testing.T) {
 
 	if diff := cmp.Diff("Testing\n\n", string(b)); diff != "" {
 		t.Errorf("sending mail .Body failed: diff -want +got\n%s", diff)
+	}
+}
+
+func TestServeHTTPDoesNotAlterHeaderValues(t *testing.T) {
+	fake := &fakeMailet{}
+	srv := httptest.NewServer(MakeHandler(fake))
+	t.Cleanup(srv.Close)
+	testMail := newTestMail()
+	testMail.Message.Header["X-Test"] = []string{BodyMailHeaderPrefix + "value"}
+
+	resp, err := srv.Client().Do(newHTTPRequestFromMail(t, srv, testMail))
+	assertNoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	want := []string{BodyMailHeaderPrefix + "value"}
+	if diff := cmp.Diff(want, fake.captured[0].Message.Header["X-Test"]); diff != "" {
+		t.Errorf("header value altered: diff -want +got\n%s", diff)
+	}
+}
+
+func TestServeHTTPRejectsNonPOST(t *testing.T) {
+	fake := &fakeMailet{}
+	srv := httptest.NewServer(MakeHandler(fake))
+	t.Cleanup(srv.Close)
+	req := newHTTPRequestFromMail(t, srv, newTestMail())
+	req.Method = http.MethodGet
+
+	resp, err := srv.Client().Do(req)
+	assertNoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("got StatusCode %v, want %v", resp.StatusCode, http.StatusMethodNotAllowed)
+	}
+	if got := resp.Header.Get("Allow"); got != http.MethodPost {
+		t.Errorf("got Allow %q, want %q", got, http.MethodPost)
+	}
+	if len(fake.captured) != 0 {
+		t.Errorf("mailet should not have been called")
+	}
+}
+
+func TestServeHTTPMailetFailureIsServerError(t *testing.T) {
+	fake := &fakeMailet{err: errors.New("disk full")}
+	srv := httptest.NewServer(MakeHandler(fake))
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Do(newHTTPRequestFromMail(t, srv, newTestMail()))
+	assertNoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("got StatusCode %v, want %v", resp.StatusCode, http.StatusInternalServerError)
+	}
+}
+
+func TestServeHTTPBodyTooLarge(t *testing.T) {
+	fake := &fakeMailet{}
+	h := MakeHandler(fake)
+	h.MaxBodyBytes = 4
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Do(newHTTPRequestFromMail(t, srv, newTestMail()))
+	assertNoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("got StatusCode %v, want %v", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	}
+	if len(fake.captured) != 0 {
+		t.Errorf("mailet should not have been called")
+	}
+}
+
+func TestServeHTTPUnparseableRemoteAddrIsServerError(t *testing.T) {
+	fake := &fakeMailet{}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("body"))
+	req.RemoteAddr = "@"
+	req.Header.Set(EnvelopeFromHeader, "test@example.com")
+	req.Header.Set(EnvelopeToHeader, "test1@example.com")
+	w := httptest.NewRecorder()
+
+	MakeHandler(fake).ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("got StatusCode %v, want %v", w.Code, http.StatusInternalServerError)
 	}
 }
 

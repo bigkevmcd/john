@@ -2,6 +2,7 @@ package mailet
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/mail"
 	"strings"
@@ -48,7 +49,7 @@ func TestProcessMailetsWithAnError(t *testing.T) {
 
 func TestProcessMailetsWithATerminationError(t *testing.T) {
 	mailets := []Mailet{
-		&stubMailet{name: "stub1", err: TerminateProcessing},
+		&stubMailet{name: "stub1", err: ErrTerminateProcessing},
 		&stubMailet{name: "stub2"},
 	}
 
@@ -59,6 +60,38 @@ func TestProcessMailetsWithATerminationError(t *testing.T) {
 	want := []string{"stub1"}
 	if diff := cmp.Diff(want, m.Message.Header["stubs"]); diff != "" {
 		t.Fatalf("processing stubs failed:\n%s", diff)
+	}
+}
+
+func TestProcessMailetsWithAWrappedTerminationError(t *testing.T) {
+	mailets := []Mailet{
+		&stubMailet{name: "stub1", err: fmt.Errorf("done: %w", ErrTerminateProcessing)},
+		&stubMailet{name: "stub2"},
+	}
+
+	p := NewProcessor(mailets)
+	m := makeTestMail()
+	assertNoError(t, p.Handle(m))
+
+	want := []string{"stub1"}
+	if diff := cmp.Diff(want, m.Message.Header["stubs"]); diff != "" {
+		t.Fatalf("processing stubs failed:\n%s", diff)
+	}
+}
+
+func TestMailetFunc(t *testing.T) {
+	var called *Mail
+	var _ Mailet = MailetFunc(nil)
+	f := MailetFunc(func(m *Mail) error {
+		called = m
+		return nil
+	})
+	m := makeTestMail()
+
+	assertNoError(t, f.Handle(m))
+
+	if called != m {
+		t.Fatal("MailetFunc was not called with the mail")
 	}
 }
 
